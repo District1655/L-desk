@@ -325,6 +325,15 @@ impl RendezvousMediator {
     }
 
     pub async fn start_all() {
+        // 未配置用户自己的服务器时：不做 NAT 探测、不注册 ID、不开启直连监听、不发起任何中继连接，
+        // 仅等待用户配置后再启动整个服务。
+        if !Config::has_custom_rendezvous_server() {
+            log::warn!("{}", crate::MSG_SERVER_REQUIRED);
+            while !Config::has_custom_rendezvous_server() {
+                sleep(1.).await;
+            }
+            log::info!("custom-rendezvous-server configured, starting service");
+        }
         crate::test_nat_type();
         if config::is_outgoing_only() {
             loop {
@@ -1428,7 +1437,8 @@ async fn direct_server(server: ServerPtr) {
         let disabled = !option2bool(
             OPTION_DIRECT_SERVER,
             &Config::get_option(OPTION_DIRECT_SERVER),
-        ) || option2bool("stop-service", &Config::get_option("stop-service"));
+        ) || !Config::has_custom_rendezvous_server()
+            || option2bool("stop-service", &Config::get_option("stop-service"));
         if !disabled && listener.is_none() {
             port = get_direct_port();
             match hbb_common::tcp::listen_any(port as _).await {

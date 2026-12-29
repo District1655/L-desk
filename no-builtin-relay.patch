@@ -1,0 +1,232 @@
+diff --git a/src/client.rs b/src/client.rs
+index 3e6859f..2add6d8 100644
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -47,7 +47,7 @@ use hbb_common::{
+     bail,
+     config::{
+         self, use_ws, Config, LocalConfig, PeerConfig, PeerInfoSerde, Resolution,
+-        CONNECT_TIMEOUT, READ_TIMEOUT, RELAY_PORT, RENDEZVOUS_PORT, RENDEZVOUS_SERVERS,
++        CONNECT_TIMEOUT, READ_TIMEOUT, RELAY_PORT, RENDEZVOUS_PORT,
+     },
+     futures::future::{select_ok, BoxFuture, FutureExt},
+     get_version_number, log,
+@@ -436,6 +436,10 @@ impl Client {
+         if config::is_incoming_only() && !is_switch_sides_back(conn_type, &interface).await {
+             bail!("Incoming only mode");
+         }
++        // 未配置用户自己的 ID/中继服务器时不建立任何连接（含直连 IP）。
++        if !crate::is_server_configured() {
++            bail!(crate::MSG_SERVER_REQUIRED);
++        }
+         // to-do: remember the port for each peer, so that we can retry easier
+         if hbb_common::is_ip_str(peer) {
+             return Ok((
+@@ -474,20 +478,15 @@ impl Client {
+         };
+         let (rendezvous_server, servers, contained) = if other_server.is_empty() {
+             crate::get_rendezvous_server(1_000).await
++        } else if other_server == PUBLIC_SERVER {
++            // 内置公共服务器已移除（无 RENDEZVOUS_SERVERS 可用）。
++            bail!(crate::MSG_PUBLIC_SERVER_REMOVED);
+         } else {
+-            if other_server == PUBLIC_SERVER {
+-                (
+-                    check_port(RENDEZVOUS_SERVERS[0], RENDEZVOUS_PORT),
+-                    RENDEZVOUS_SERVERS[1..]
+-                        .iter()
+-                        .map(|x| x.to_string())
+-                        .collect(),
+-                    true,
+-                )
+-            } else {
+-                (check_port(other_server, RENDEZVOUS_PORT), Vec::new(), true)
+-            }
++            (check_port(other_server, RENDEZVOUS_PORT), Vec::new(), true)
+         };
++        if rendezvous_server.is_empty() {
++            bail!(crate::MSG_SERVER_REQUIRED);
++        }
+ 
+         // Same relay gate as the v6 socket below: under any forced relay the v6 punch cannot
+         // be used, so probing v6 reachability is wasted work on every such connection.
+@@ -1658,11 +1657,8 @@ impl Client {
+         key: &str,
+         conn: &mut Stream,
+     ) -> ResultType<Option<Vec<u8>>> {
+-        let rs_pk = get_rs_pk(if key.is_empty() {
+-            config::RS_PUB_KEY
+-        } else {
+-            key
+-        });
++        // 不再回退到内置公共服务器公钥：key 为空即不校验服务器签名（仅自定义服务器允许）。
++        let rs_pk = get_rs_pk(key);
+         // A WebRTC channel is peer-authenticated only once its DTLS fingerprint is bound to the
+         // verified peer identity below. Once a trusted identity IS established, every binding
+         // failure fails closed: any peer able to answer WebRTC also signs its fingerprint, so a
+diff --git a/src/common.rs b/src/common.rs
+index d974f58..cf4a293 100644
+--- a/src/common.rs
++++ b/src/common.rs
+@@ -702,6 +702,10 @@ impl Drop for CheckTestNatType {
+ }
+ 
+ pub fn test_nat_type() {
++    // 未配置自己的服务器时不做 NAT 探测，避免任何联网行为。
++    if !Config::has_custom_rendezvous_server() {
++        return;
++    }
+     test_ipv6_sync();
+     use std::sync::atomic::{AtomicBool, Ordering};
+     std::thread::spawn(move || {
+@@ -802,11 +806,9 @@ pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>, boo
+     let (mut a, mut b) = get_rendezvous_server_(ms_timeout);
+     #[cfg(not(any(target_os = "android", target_os = "ios")))]
+     let (mut a, mut b) = get_rendezvous_server_(ms_timeout).await;
+-    #[cfg(windows)]
+-    if let Ok(lic) = crate::platform::get_license_from_exe_name() {
+-        if !lic.host.is_empty() {
+-            a = lic.host;
+-        }
++    // 不再用可执行文件名内嵌的许可证覆盖服务器地址：只认用户配置。
++    if a.is_empty() && b.is_empty() {
++        return (String::new(), Vec::new(), false);
+     }
+     let mut b: Vec<String> = b
+         .drain(..)
+@@ -1260,20 +1262,22 @@ pub fn is_setup(name: &str) -> bool {
+     !config::is_disable_installation() && name.to_lowercase().ends_with("install.exe")
+ }
+ 
++/// 未配置用户自己的服务器时统一返回给界面的提示。
++pub const MSG_SERVER_REQUIRED: &str =
++    "未配置中继服务器：本版本已移除内置公共服务器，请先在「设置 → 网络」中填写自己的 ID/中继服务器";
++/// 尝试连接已移除的内置公共服务器（`id@public`）时的提示。
++pub const MSG_PUBLIC_SERVER_REMOVED: &str =
++    "内置公共服务器已移除，请使用你自己配置的中继服务器";
++
++/// 是否已由用户配置自己的 ID/中继服务器（`custom-rendezvous-server`）。
++#[inline]
++pub fn is_server_configured() -> bool {
++    Config::has_custom_rendezvous_server()
++}
++
+ pub fn get_custom_rendezvous_server(custom: String) -> String {
+-    #[cfg(windows)]
+-    if let Ok(lic) = crate::platform::windows::get_license_from_exe_name() {
+-        if !lic.host.is_empty() {
+-            return lic.host.clone();
+-        }
+-    }
+-    if !custom.is_empty() {
+-        return custom;
+-    }
+-    if !config::PROD_RENDEZVOUS_SERVER.read().unwrap().is_empty() {
+-        return config::PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
+-    }
+-    "".to_owned()
++    // 只认用户配置，不再读取内置许可证 / PROD 服务器。
++    custom.trim().to_owned()
+ }
+ 
+ #[inline]
+@@ -1318,7 +1322,8 @@ fn get_api_server_(api: String, custom: String) -> String {
+             return format!("http://{}", s);
+         }
+     }
+-    "https://admin.rustdesk.com".to_owned()
++    // 不再回退到内置的公共 API 服务器（admin.rustdesk.com）：未配置即无 API 服务器。
++    "".to_owned()
+ }
+ 
+ #[inline]
+@@ -2194,17 +2199,15 @@ pub async fn get_key(sync: bool) -> String {
+         }
+     }
+     #[cfg(target_os = "ios")]
+-    let mut key = Config::get_option("key");
++    let key = Config::get_option("key");
+     #[cfg(not(target_os = "ios"))]
+-    let mut key = if sync {
++    let key = if sync {
+         Config::get_option("key")
+     } else {
+         let mut options = crate::ipc::get_options_async().await;
+         options.remove("key").unwrap_or_default()
+     };
+-    if key.is_empty() {
+-        key = config::RS_PUB_KEY.to_owned();
+-    }
++    // 不再回退到内置公共服务器公钥（RS_PUB_KEY 为空）：未配置 key 就是空。
+     key
+ }
+ 
+@@ -2483,9 +2486,10 @@ pub fn create_symmetric_key_msg(their_pk_b: [u8; 32]) -> (Bytes, Bytes, secretbo
+     (Vec::from(our_pk_b.0).into(), sealed_key.into(), key)
+ }
+ 
++/// 本构建不存在内置公共服务器，恒为 false。
+ #[inline]
+ pub fn using_public_server() -> bool {
+-    crate::get_custom_rendezvous_server(get_option("custom-rendezvous-server")).is_empty()
++    false
+ }
+ 
+ pub struct ThrottledInterval {
+diff --git a/src/ipc.rs b/src/ipc.rs
+index c6fe794..c968bb4 100644
+--- a/src/ipc.rs
++++ b/src/ipc.rs
+@@ -2148,7 +2148,8 @@ pub fn get_id() -> String {
+ 
+ pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>) {
+     if let Ok(Some(v)) = get_config_async("rendezvous_server", ms_timeout).await {
+-        let mut urls = v.split(",");
++        // 未配置服务器时服务端返回 ","，过滤掉空项，避免得到假的 ":21116" 地址。
++        let mut urls = v.split(',').filter(|x| !x.is_empty());
+         let a = urls.next().unwrap_or_default().to_owned();
+         let b: Vec<String> = urls.map(|x| x.to_owned()).collect();
+         (a, b)
+@@ -2270,7 +2271,11 @@ pub async fn get_nat_type(ms_timeout: u64) -> i32 {
+ 
+ pub async fn get_rendezvous_servers(ms_timeout: u64) -> Vec<String> {
+     if let Ok(Some(v)) = get_config_async("rendezvous_servers", ms_timeout).await {
+-        return v.split(',').map(|x| x.to_owned()).collect();
++        return v
++            .split(',')
++            .filter(|x| !x.is_empty())
++            .map(|x| x.to_owned())
++            .collect();
+     }
+     return Config::get_rendezvous_servers();
+ }
+diff --git a/src/rendezvous_mediator.rs b/src/rendezvous_mediator.rs
+index abb2774..5998407 100644
+--- a/src/rendezvous_mediator.rs
++++ b/src/rendezvous_mediator.rs
+@@ -325,6 +325,15 @@ impl RendezvousMediator {
+     }
+ 
+     pub async fn start_all() {
++        // 未配置用户自己的服务器时：不做 NAT 探测、不注册 ID、不开启直连监听、不发起任何中继连接，
++        // 仅等待用户配置后再启动整个服务。
++        if !Config::has_custom_rendezvous_server() {
++            log::warn!("{}", crate::MSG_SERVER_REQUIRED);
++            while !Config::has_custom_rendezvous_server() {
++                sleep(1.).await;
++            }
++            log::info!("custom-rendezvous-server configured, starting service");
++        }
+         crate::test_nat_type();
+         if config::is_outgoing_only() {
+             loop {
+@@ -1428,7 +1437,8 @@ async fn direct_server(server: ServerPtr) {
+         let disabled = !option2bool(
+             OPTION_DIRECT_SERVER,
+             &Config::get_option(OPTION_DIRECT_SERVER),
+-        ) || option2bool("stop-service", &Config::get_option("stop-service"));
++        ) || !Config::has_custom_rendezvous_server()
++            || option2bool("stop-service", &Config::get_option("stop-service"));
+         if !disabled && listener.is_none() {
+             port = get_direct_port();
+             match hbb_common::tcp::listen_any(port as _).await {

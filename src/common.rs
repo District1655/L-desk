@@ -702,6 +702,10 @@ impl Drop for CheckTestNatType {
 }
 
 pub fn test_nat_type() {
+    // 未配置自己的服务器时不做 NAT 探测，避免任何联网行为。
+    if !Config::has_custom_rendezvous_server() {
+        return;
+    }
     test_ipv6_sync();
     use std::sync::atomic::{AtomicBool, Ordering};
     std::thread::spawn(move || {
@@ -802,11 +806,9 @@ pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>, boo
     let (mut a, mut b) = get_rendezvous_server_(ms_timeout);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let (mut a, mut b) = get_rendezvous_server_(ms_timeout).await;
-    #[cfg(windows)]
-    if let Ok(lic) = crate::platform::get_license_from_exe_name() {
-        if !lic.host.is_empty() {
-            a = lic.host;
-        }
+    // 不再用可执行文件名内嵌的许可证覆盖服务器地址：只认用户配置。
+    if a.is_empty() && b.is_empty() {
+        return (String::new(), Vec::new(), false);
     }
     let mut b: Vec<String> = b
         .drain(..)
@@ -1260,20 +1262,22 @@ pub fn is_setup(name: &str) -> bool {
     !config::is_disable_installation() && name.to_lowercase().ends_with("install.exe")
 }
 
+/// 未配置用户自己的服务器时统一返回给界面的提示。
+pub const MSG_SERVER_REQUIRED: &str =
+    "未配置中继服务器：本版本已移除内置公共服务器，请先在「设置 → 网络」中填写自己的 ID/中继服务器";
+/// 尝试连接已移除的内置公共服务器（`id@public`）时的提示。
+pub const MSG_PUBLIC_SERVER_REMOVED: &str =
+    "内置公共服务器已移除，请使用你自己配置的中继服务器";
+
+/// 是否已由用户配置自己的 ID/中继服务器（`custom-rendezvous-server`）。
+#[inline]
+pub fn is_server_configured() -> bool {
+    Config::has_custom_rendezvous_server()
+}
+
 pub fn get_custom_rendezvous_server(custom: String) -> String {
-    #[cfg(windows)]
-    if let Ok(lic) = crate::platform::windows::get_license_from_exe_name() {
-        if !lic.host.is_empty() {
-            return lic.host.clone();
-        }
-    }
-    if !custom.is_empty() {
-        return custom;
-    }
-    if !config::PROD_RENDEZVOUS_SERVER.read().unwrap().is_empty() {
-        return config::PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
-    }
-    "".to_owned()
+    // 只认用户配置，不再读取内置许可证 / PROD 服务器。
+    custom.trim().to_owned()
 }
 
 #[inline]
@@ -1318,7 +1322,8 @@ fn get_api_server_(api: String, custom: String) -> String {
             return format!("http://{}", s);
         }
     }
-    "https://admin.rustdesk.com".to_owned()
+    // 不再回退到内置的公共 API 服务器（admin.rustdesk.com）：未配置即无 API 服务器。
+    "".to_owned()
 }
 
 #[inline]
@@ -2194,17 +2199,15 @@ pub async fn get_key(sync: bool) -> String {
         }
     }
     #[cfg(target_os = "ios")]
-    let mut key = Config::get_option("key");
+    let key = Config::get_option("key");
     #[cfg(not(target_os = "ios"))]
-    let mut key = if sync {
+    let key = if sync {
         Config::get_option("key")
     } else {
         let mut options = crate::ipc::get_options_async().await;
         options.remove("key").unwrap_or_default()
     };
-    if key.is_empty() {
-        key = config::RS_PUB_KEY.to_owned();
-    }
+    // 不再回退到内置公共服务器公钥（RS_PUB_KEY 为空）：未配置 key 就是空。
     key
 }
 
@@ -2483,9 +2486,10 @@ pub fn create_symmetric_key_msg(their_pk_b: [u8; 32]) -> (Bytes, Bytes, secretbo
     (Vec::from(our_pk_b.0).into(), sealed_key.into(), key)
 }
 
+/// 本构建不存在内置公共服务器，恒为 false。
 #[inline]
 pub fn using_public_server() -> bool {
-    crate::get_custom_rendezvous_server(get_option("custom-rendezvous-server")).is_empty()
+    false
 }
 
 pub struct ThrottledInterval {

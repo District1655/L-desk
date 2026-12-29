@@ -2148,7 +2148,8 @@ pub fn get_id() -> String {
 
 pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>) {
     if let Ok(Some(v)) = get_config_async("rendezvous_server", ms_timeout).await {
-        let mut urls = v.split(",");
+        // 未配置服务器时服务端返回 ","，过滤掉空项，避免得到假的 ":21116" 地址。
+        let mut urls = v.split(',').filter(|x| !x.is_empty());
         let a = urls.next().unwrap_or_default().to_owned();
         let b: Vec<String> = urls.map(|x| x.to_owned()).collect();
         (a, b)
@@ -2270,7 +2271,11 @@ pub async fn get_nat_type(ms_timeout: u64) -> i32 {
 
 pub async fn get_rendezvous_servers(ms_timeout: u64) -> Vec<String> {
     if let Ok(Some(v)) = get_config_async("rendezvous_servers", ms_timeout).await {
-        return v.split(',').map(|x| x.to_owned()).collect();
+        return v
+            .split(',')
+            .filter(|x| !x.is_empty())
+            .map(|x| x.to_owned())
+            .collect();
     }
     return Config::get_rendezvous_servers();
 }

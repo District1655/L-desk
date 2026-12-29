@@ -1,0 +1,120 @@
+diff --git a/src/config.rs b/src/config.rs
+index 3a84920..f42f560 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -113,8 +113,11 @@ const CHARS: &[char] = &[
+     'm', 'n', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+ ];
+ 
+-pub const RENDEZVOUS_SERVERS: &[&str] = &["rs-ny.rustdesk.com"];
+-pub const RS_PUB_KEY: &str = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
++// 本构建不内置任何公共/中继服务器与公钥：客户端只能使用用户自己配置的
++// `custom-rendezvous-server`（以及可选的 `relay-server` / `key`）。
++// 未配置时客户端不联网注册、不建立连接。
++pub const RENDEZVOUS_SERVERS: &[&str] = &[];
++pub const RS_PUB_KEY: &str = "";
+ 
+ pub const RENDEZVOUS_PORT: i32 = 21116;
+ pub const RELAY_PORT: i32 = 21117;
+@@ -1068,22 +1071,22 @@ impl Config {
+         }
+     }
+ 
++    /// 是否已由用户配置自己的服务器（ID/中继服务器）。
++    ///
++    /// 本构建已移除全部内置公共服务器：除该配置项外没有任何回退来源。
++    pub fn has_custom_rendezvous_server() -> bool {
++        !Self::get_option("custom-rendezvous-server")
++            .trim()
++            .is_empty()
++    }
++
++    /// 返回用户配置的服务器地址（未配置时为空字符串）。
+     pub fn get_rendezvous_server() -> String {
+-        let mut rendezvous_server = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
+-        if rendezvous_server.is_empty() {
+-            rendezvous_server = Self::get_option("custom-rendezvous-server");
+-        }
+-        if rendezvous_server.is_empty() {
+-            rendezvous_server = PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
+-        }
++        let mut rendezvous_server = Self::get_option("custom-rendezvous-server")
++            .trim()
++            .to_owned();
+         if rendezvous_server.is_empty() {
+-            rendezvous_server = CONFIG2.read().unwrap().rendezvous_server.clone();
+-        }
+-        if rendezvous_server.is_empty() {
+-            rendezvous_server = Self::get_rendezvous_servers()
+-                .drain(..)
+-                .next()
+-                .unwrap_or_default();
++            return rendezvous_server;
+         }
+         if !rendezvous_server.contains(':') {
+             rendezvous_server = format!("{rendezvous_server}:{RENDEZVOUS_PORT}");
+@@ -1091,31 +1094,18 @@ impl Config {
+         rendezvous_server
+     }
+ 
++    /// 返回用户配置的服务器列表（未配置时为空）。
++    ///
++    /// 不再读取 EXE/PROD/缓存/`rendezvous-servers` 以及内置公共服务器等任何回退来源。
+     pub fn get_rendezvous_servers() -> Vec<String> {
+-        let s = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
+-        if !s.is_empty() {
+-            return vec![s];
+-        }
+-        let s = Self::get_option("custom-rendezvous-server");
+-        if !s.is_empty() {
+-            return vec![s];
+-        }
+-        let s = PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
+-        if !s.is_empty() {
+-            return vec![s];
+-        }
+-        let serial_obsolute = CONFIG2.read().unwrap().serial > SERIAL;
+-        if serial_obsolute {
+-            let ss: Vec<String> = Self::get_option("rendezvous-servers")
+-                .split(',')
+-                .filter(|x| x.contains('.'))
+-                .map(|x| x.to_owned())
+-                .collect();
+-            if !ss.is_empty() {
+-                return ss;
+-            }
++        let s = Self::get_option("custom-rendezvous-server")
++            .trim()
++            .to_owned();
++        if s.is_empty() {
++            Vec::new()
++        } else {
++            vec![s]
+         }
+-        return RENDEZVOUS_SERVERS.iter().map(|x| x.to_string()).collect();
+     }
+ 
+     pub fn reset_online() {
+diff --git a/src/websocket.rs b/src/websocket.rs
+index 02f0b12..ed13143 100644
+--- a/src/websocket.rs
++++ b/src/websocket.rs
+@@ -782,14 +782,11 @@ mod tests {
+         assert_eq!(check_ws("example.com:21116"), "wss://example.com/ws/id");
+         assert_eq!(check_ws("example.com:21117"), "wss://example.com/ws/relay");
+         assert_eq!(check_ws("127.0.0.1:21116"), "ws://127.0.0.1:21118");
+-        // with no rendezvous server set, the public fallback is not one of ours
++        // 未配置服务器时没有任何内置回退服务器。
+         Config::set_option("custom-rendezvous-server".to_string(), "".to_string());
+-        let fallback = Config::get_rendezvous_server();
+-        let (fallback_host, _) = split_host_port(&fallback).unwrap();
+-        assert_eq!(
+-            check_ws(&fallback),
+-            format!("wss://{}/ws/id", fallback_host)
+-        );
++        assert_eq!(Config::get_rendezvous_server(), "");
++        assert!(Config::get_rendezvous_servers().is_empty());
++        assert_eq!(check_ws(""), "");
+         Config::set_options(options);
+     }
+     // A server-to-client frame is unmasked, so it can be put on the wire by hand: the header alone,
