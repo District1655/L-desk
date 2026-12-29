@@ -145,9 +145,21 @@ jobs:
           Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
           if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
           Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
-          $engineDir = "${{ steps.flutter.outputs.CACHE-PATH }}\bin\cache\artifacts\engine\windows-x64-release"
-          Write-Host "Engine dir: $engineDir"
-          Copy-Item -Force -Recurse windows-x64-release\* $engineDir
+          $flutterRoot = "${{ steps.flutter.outputs.cache-path }}"
+          if (-not (Test-Path $flutterRoot)) { $flutterRoot = "${{ steps.flutter.outputs.cache-path }}" }
+          $engineBase = Join-Path $flutterRoot 'bin\cache\artifacts\engine'
+          Write-Host "Engine base: $engineBase (exists=$(Test-Path $engineBase))"
+          if (Test-Path $engineBase) {
+            Get-ChildItem $engineBase -Directory | ForEach-Object { Write-Host "  artifact dir: $($_.Name)" }
+            $engineDir = Get-ChildItem $engineBase -Directory | Where-Object { $_.Name -like 'windows-x64-release*' } | Select-Object -First 1
+            if (-not $engineDir) { $engineDir = Get-ChildItem $engineBase -Directory | Where-Object { $_.Name -like 'windows-x64*' } | Select-Object -First 1 }
+          }
+          if (-not $engineDir) { $engineDir = New-Item -ItemType Directory -Force -Path (Join-Path $engineBase 'windows-x64-release') }
+          Write-Host "Using engine dir: $($engineDir.FullName)"
+          $src = 'windows-x64-release'
+          if (Test-Path (Join-Path $src 'windows-x64-release')) { $src = Join-Path $src 'windows-x64-release' }
+          Copy-Item -Force -Recurse (Join-Path $src '*') $engineDir.FullName
+          Get-ChildItem $engineDir.FullName | Select-Object -First 10 Name, Length | Format-Table -AutoSize | Out-String | Write-Host
 
       - name: Patch Flutter (dropdown filter)
         shell: bash
