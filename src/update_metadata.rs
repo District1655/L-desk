@@ -28,11 +28,11 @@ const SIGNATURE_SCHEMA_VERSION: u32 = 1;
 const SIGNATURE_ALGORITHM: &str = "ed25519";
 
 const TRUSTED_UPDATE_KEYS: &[TrustedUpdateKey] = &[TrustedUpdateKey {
-    key_id: "2026-ed25519-main",
+    key_id: "2026-ldesk-update-1",
     algorithm: SIGNATURE_ALGORITHM,
     public_key: [
-        52, 214, 32, 65, 191, 134, 137, 75, 157, 74, 67, 221, 150, 161, 118, 215, 218, 35, 236,
-        156, 127, 120, 133, 156, 197, 141, 37, 22, 47, 106, 181, 177,
+        40, 78, 90, 249, 104, 127, 110, 86, 195, 248, 3, 238, 132, 107, 135, 5, 169, 159, 222, 27,
+        90, 240, 241, 140, 34, 91, 250, 249, 149, 202, 241, 210,
     ],
 }];
 

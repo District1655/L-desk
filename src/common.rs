@@ -1070,9 +1070,6 @@ pub fn is_modifier(evt: &KeyEvent) -> bool {
 }
 
 pub fn check_software_update() {
-    if is_custom_client() {
-        return;
-    }
     let opt = LocalConfig::get_option(keys::OPTION_ENABLE_CHECK_UPDATE);
     if config::option2bool(keys::OPTION_ENABLE_CHECK_UPDATE, &opt) {
         std::thread::spawn(move || allow_err!(do_check_software_update()));
@@ -1109,10 +1106,10 @@ pub(crate) fn release_id_from_update_url(update_url: &str) -> ResultType<String>
     };
     let segments = segments.collect::<Vec<_>>();
     let release_id = match segments.as_slice() {
-        ["rustdesk", "rustdesk", "releases", "tag", release_id] => *release_id,
-        ["rustdesk", "rustdesk", "releases", "tag", release_id, ""] => *release_id,
+        ["District1655", "L-desk", "releases", "tag", release_id] => *release_id,
+        ["District1655", "L-desk", "releases", "tag", release_id, ""] => *release_id,
         _ => bail!(
-            "Update URL is not a RustDesk release tag URL: {}",
+            "Update URL is not an L-desk release tag URL: {}",
             update_url
         ),
     };
@@ -1185,26 +1182,63 @@ fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
     Ok(())
 }
 
-// No need to check `danger_accept_invalid_cert` for now.
-// Because the url is always `https://api.rustdesk.com/version/latest`.
+pub(crate) const LDESK_GITHUB_REPO: &str = "District1655/L-desk";
+pub(crate) const LDESK_LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/District1655/L-desk/releases/latest";
+pub(crate) const LDESK_RELEASE_TAG_PREFIX: &str =
+    "https://github.com/District1655/L-desk/releases/tag/";
+const LDESK_RELEASE_DOWNLOAD_PREFIX: &str =
+    "https://github.com/District1655/L-desk/releases/download/";
+
+fn latest_release_tag_from_github_response(bytes: &[u8]) -> ResultType<String> {
+    let value: serde_json::Value = serde_json::from_slice(bytes)?;
+    let tag = value
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default();
+    if tag.is_empty() {
+        bail!("Latest L-desk release response has no tag_name");
+    }
+    Ok(tag)
+}
+
+pub(crate) fn process_latest_release_response(bytes: Bytes) -> ResultType<()> {
+    let tag = latest_release_tag_from_github_response(&bytes)?;
+    let response_url = format!("{LDESK_RELEASE_TAG_PREFIX}{tag}");
+    let response = serde_json::to_vec(&serde_json::json!({ "url": response_url }))?;
+    process_software_update_check_response(response.into())
+}
+
+// L-desk checks updates against its own GitHub releases instead of api.rustdesk.com.
 #[tokio::main(flavor = "current_thread")]
 pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
-    let (request, url) =
-        hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
+    let url = LDESK_LATEST_RELEASE_API.to_string();
     let proxy_conf = Config::get_socks();
     let tls_url = get_url_for_tls(&url, &proxy_conf);
     let tls_type = get_cached_tls_type(tls_url);
     let is_tls_not_cached = tls_type.is_none();
     let tls_type = tls_type.unwrap_or(TlsType::Rustls);
     let client = create_http_client_async(tls_type, false);
-    let latest_release_response: ResultType<_> = match client.post(&url).json(&request).send().await
+    let latest_release_response: ResultType<_> = match client
+        .get(&url)
+        .header("User-Agent", "L-desk")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
     {
         Ok(resp) => Ok((tls_type, resp)),
         Err(err) => {
             if is_tls_not_cached && err.is_request() {
                 let tls_type = TlsType::NativeTls;
                 let client = create_http_client_async(tls_type, false);
-                match client.post(&url).json(&request).send().await {
+                match client
+                    .get(&url)
+                    .header("User-Agent", "L-desk")
+                    .header("Accept", "application/vnd.github+json")
+                    .send()
+                    .await
+                {
                     Ok(resp) => Ok((tls_type, resp)),
                     Err(err) => Err(err.into()),
                 }
@@ -1227,11 +1261,15 @@ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
         }
         Err(err) => Err(err),
     };
-    let result = response_bytes.and_then(process_software_update_check_response);
+    let result = response_bytes.and_then(process_latest_release_response);
     if result.is_err() {
         clear_software_update_url();
     }
     result
+}
+// Keep the download prefix constant in one place for the updater.
+pub(crate) fn ldesk_release_download_prefix() -> &'static str {
+    LDESK_RELEASE_DOWNLOAD_PREFIX
 }
 
 #[inline]
@@ -3152,7 +3190,7 @@ mod tests {
 
     #[test]
     fn parses_stable_rustdesk_release_url() {
-        let update_url = "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6";
+        let update_url = "https://github.com/District1655/L-desk/releases/tag/v1.4.6";
 
         assert_eq!(release_id_from_update_url(update_url).unwrap(), "v1.4.6");
         assert_eq!(display_version_from_release_id("v1.4.6").unwrap(), "1.4.6");
@@ -3165,19 +3203,20 @@ mod tests {
     #[test]
     fn rejects_untrusted_release_urls_and_unstable_versions() {
         for update_url in [
-            "http://github.com/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://github.com:8443/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://github.com:443/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://user@github.com/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://example.com/rustdesk/rustdesk/releases/tag/v1.4.6",
+            "http://github.com/District1655/L-desk/releases/tag/v1.4.6",
+            "https://github.com:8443/District1655/L-desk/releases/tag/v1.4.6",
+            "https://github.com:443/District1655/L-desk/releases/tag/v1.4.6",
+            "https://user@github.com/District1655/L-desk/releases/tag/v1.4.6",
+            "https://example.com/District1655/L-desk/releases/tag/v1.4.6",
+            "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6",
             "https://github.com/other/rustdesk/releases/tag/v1.4.6",
             "https://github.com/rustdesk/other/releases/tag/v1.4.6",
-            "https://github.com/rustdesk/rustdesk/releases/download/v1.4.6/rustdesk.exe",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6?x=1",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6#asset",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6/extra",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1%2F4%2F6",
-            "https://github.com/rustdesk/rustdesk/releases/tag/%2e%2e",
+            "https://github.com/District1655/L-desk/releases/download/v1.4.6/rustdesk.exe",
+            "https://github.com/District1655/L-desk/releases/tag/v1.4.6?x=1",
+            "https://github.com/District1655/L-desk/releases/tag/v1.4.6#asset",
+            "https://github.com/District1655/L-desk/releases/tag/v1.4.6/extra",
+            "https://github.com/District1655/L-desk/releases/tag/v1%2F4%2F6",
+            "https://github.com/District1655/L-desk/releases/tag/%2e%2e",
         ] {
             assert!(release_id_from_update_url(update_url).is_err());
         }
